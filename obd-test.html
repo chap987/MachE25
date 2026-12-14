@@ -69,12 +69,13 @@ let T={used:0,regen:0,odo0:null,odo:null};
 function log(t){logL.push((performance.now()/1000).toFixed(1).padStart(7)+' '+t);if(logL.length>1500)logL.shift();const a=$('log');a.value=logL.join('\n');a.scrollTop=a.scrollHeight}
 function status(t,bad){const e=$('st');e.textContent=t;e.className='st'+(bad?' bad':'')}
 function onData(ev){buf+=dec.decode(ev.target.value);if(buf.indexOf('>')>=0&&waiter){const r=buf.split('>')[0],w=waiter;buf='';waiter=null;w(r)}}
+async function wr(c){const p=wch.properties;try{if(p.writeWithoutResponse)await wch.writeValueWithoutResponse(c);else await wch.writeValue(c)}catch(e){if(p.writeWithoutResponse&&p.write){log('write without response failed, retrying with response');await wch.writeValue(c)}else throw e}}
 async function send(cmd,ms){
  if(!wch)throw new Error('Not connected.');
  buf='';
  const p=new Promise((res,rej)=>{waiter=res;setTimeout(()=>{if(waiter===res){waiter=null;rej(new Error('Timeout on '+cmd))}},ms||3000)});
  const d=enc.encode(cmd+'\r');
- for(let i=0;i<d.length;i+=20){const c=d.slice(i,i+20);if(wch.properties.writeWithoutResponse)await wch.writeValueWithoutResponse(c);else await wch.writeValue(c)}
+ for(let i=0;i<d.length;i+=20)await wr(d.slice(i,i+20));
  const r=await p,t=r.replace(/\r/g,'\n').split('\n').map(x=>x.trim()).filter(Boolean);
  log('> '+cmd);log('  '+t.join(' | '));
  return t}
@@ -110,13 +111,13 @@ $('conn').onclick=async()=>{
   dev.addEventListener('gattserverdisconnected',()=>{poll=false;wch=nch=null;$('go').disabled=true;$('go').textContent='Start polling';status('Disconnected.',1);log('disconnected')});
   status('Connecting…');
   const srv=await dev.gatt.connect(),ss=await srv.getPrimaryServices();
-  wch=nch=null;
-  for(const s of ss){log('service '+s.uuid);const cs=await s.getCharacteristics();
+  wch=nch=null;const cands=[];
+  for(const s of ss){log('service '+s.uuid);let cs;try{cs=await s.getCharacteristics()}catch(e){log('! '+s.uuid+': '+(e.message||e));continue}
    cs.forEach(c=>log('  char '+c.uuid+' '+['read','write','writeWithoutResponse','notify','indicate'].filter(k=>c.properties[k]).join(',')));
-   const cn=cs.find(c=>c.properties.notify||c.properties.indicate),cw=cs.find(c=>c.properties.write||c.properties.writeWithoutResponse),cb=cs.find(c=>(c.properties.notify||c.properties.indicate)&&(c.properties.write||c.properties.writeWithoutResponse));
-   if(cn&&cw&&!nch){nch=cb||cn;wch=cb||cw}}
-  if(!nch){status('No serial characteristic found. Copy the log below and send it to Claude.',1);return}
-  await nch.startNotifications();nch.addEventListener('characteristicvaluechanged',onData);
+   const nf=c=>c.properties.notify||c.properties.indicate,wf=c=>c.properties.write||c.properties.writeWithoutResponse,cb=cs.find(c=>nf(c)&&wf(c)),cn=cs.find(nf),cw=cs.find(wf);
+   if(cn&&cw)cands.push({n:cb||cn,w:cb||cw})}
+  for(const k of cands){try{await k.n.startNotifications();k.n.addEventListener('characteristicvaluechanged',onData);nch=k.n;wch=k.w;log('using notify '+k.n.uuid+', write '+k.w.uuid);break}catch(e){log('! notify failed on '+k.n.uuid+': '+(e.message||e))}}
+  if(!nch){status('No usable serial characteristic. Copy the log below and send it to Claude.',1);return}
   status('Setting up the dongle…');
   for(const c of ['ATZ','ATE0','ATL0','ATS0','ATH0','ATSP6','ATST96','ATAT1'])await send(c,c==='ATZ'?4000:2000);
   for(const c of ['ATI','AT@1','ATRV','ATDPN'])await send(c);
