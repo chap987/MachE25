@@ -114,7 +114,7 @@ $('conn').onclick=async()=>{
   wch=nch=null;const cands=[];
   for(const s of ss){log('service '+s.uuid);let cs;try{cs=await s.getCharacteristics()}catch(e){log('! '+s.uuid+': '+(e.message||e));continue}
    cs.forEach(c=>log('  char '+c.uuid+' '+['read','write','writeWithoutResponse','notify','indicate'].filter(k=>c.properties[k]).join(',')));
-   const nf=c=>c.properties.notify||c.properties.indicate,wf=c=>c.properties.write||c.properties.writeWithoutResponse,cb=cs.find(c=>nf(c)&&wf(c)),cn=cs.find(nf),cw=cs.find(wf);
+   const cf=cs.filter(c=>!/^0000290/i.test(c.uuid)),nf=c=>c.properties.notify||c.properties.indicate,wf=c=>c.properties.write||c.properties.writeWithoutResponse,cb=cf.find(c=>nf(c)&&wf(c)),cn=cf.find(nf),cw=cf.find(wf);
    if(cn&&cw)cands.push({n:cb||cn,w:cb||cw})}
   for(const k of cands){try{await k.n.startNotifications();k.n.addEventListener('characteristicvaluechanged',onData);nch=k.n;wch=k.w;log('using notify '+k.n.uuid+', write '+k.w.uuid);break}catch(e){log('! notify failed on '+k.n.uuid+': '+(e.message||e))}}
   if(!nch){status('No usable serial characteristic. Copy the log below and send it to Claude.',1);return}
