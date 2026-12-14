@@ -116,7 +116,9 @@ $('conn').onclick=async()=>{
    cs.forEach(c=>log('  char '+c.uuid+' '+['read','write','writeWithoutResponse','notify','indicate'].filter(k=>c.properties[k]).join(',')));
    const cf=cs.filter(c=>!/^0000290/i.test(c.uuid)),nf=c=>c.properties.notify||c.properties.indicate,wf=c=>c.properties.write||c.properties.writeWithoutResponse,cb=cf.find(c=>nf(c)&&wf(c)),cn=cf.find(nf),cw=cf.find(wf);
    if(cn&&cw)cands.push({n:cb||cn,w:cb||cw})}
-  for(const k of cands){try{await k.n.startNotifications();k.n.addEventListener('characteristicvaluechanged',onData);nch=k.n;wch=k.w;log('using notify '+k.n.uuid+', write '+k.w.uuid);break}catch(e){log('! notify failed on '+k.n.uuid+': '+(e.message||e))}}
+  for(const k of cands){k.n.addEventListener('characteristicvaluechanged',onData);nch=k.n;wch=k.w;log('using notify '+k.n.uuid+', write '+k.w.uuid);
+   try{await Promise.race([k.n.startNotifications(),new Promise((_,j)=>setTimeout(()=>j(new Error('timed out after 6 s')),6000))]);log('notifications enabled')}catch(e){log('! enabling notifications: '+(e.message||e)+' (continuing anyway)')}
+   break}
   if(!nch){status('No usable serial characteristic. Copy the log below and send it to Claude.',1);return}
   status('Setting up the dongle…');
   for(const c of ['ATZ','ATE0','ATL0','ATS0','ATH0','ATSP6','ATST96','ATAT1'])await send(c,c==='ATZ'?4000:2000);
