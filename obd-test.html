@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>OBD test</title>
+<meta name="claude:search" content="Test page for reading a Mustang Mach-E through a Bluetooth LE OBD2 dongle (ELM327 type, such as a Veepeak). Connects from Chrome on Android, polls pack voltage and current, odometer and speed, shows decoded values, and adds up kWh used and regen over a drive. Includes a raw reply log to copy. Nothing is saved or sent anywhere.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f6f8;--fg:#17202a;--mut:#5d6b78;--line:#d9e0e6;--card:#fff;--acc:#0b6e80;--onacc:#fff;--bad:#b3261e;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#11161a;--fg:#e6ebef;--mut:#93a1ad;--line:#27313a;--card:#182026;--acc:#6cc4d6;--onacc:#06232a;--bad:#f2b8b5;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#11161a;--fg:#e6ebef;--mut:#93a1ad;--line:#27313a;--card:#182026;--acc:#6cc4d6;--onacc:#06232a;--bad:#f2b8b5;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0 auto;max-width:480px;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:22px;margin:0 0 6px}h2{font-size:16px;margin:24px 0 8px}
+p{margin:0 0 12px;color:var(--mut);font-size:14px}
+button{font:inherit;padding:12px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+button:disabled{opacity:.45}
+button.main{width:100%;background:var(--acc);border-color:var(--acc);color:var(--onacc);font-weight:600}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.st{margin:12px 0;min-height:1.4em}.st.bad{color:var(--bad)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.c{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}
+.c span{display:block;font-size:13px;color:var(--mut)}
+.c b{display:block;font-size:19px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;align-items:center;margin:10px 0}.row button{flex:1}
+.row label{font-size:14px;display:flex;align-items:center;gap:6px}
+input[type=number]{width:80px;padding:8px;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+textarea{width:100%;box-sizing:border-box;height:220px;padding:8px;font:12px/1.35 ui-monospace,Menlo,Consolas,monospace;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)}
+</style></head><body>
+<h1>OBD test</h1>
+<p>Connects to a Bluetooth LE ELM327 dongle, polls the pack, and adds up energy over a drive. Use Chrome on Android with the car on.</p>
+<button class="main" id="conn">Connect to dongle</button>
+<div class="st" id="st">Not connected.</div>
+
+<h2>Live</h2>
+<div class="grid">
+<div class="c"><span>Pack voltage</span><b id="v">—</b></div>
+<div class="c"><span>Pack current</span><b id="a">—</b></div>
+<div class="c"><span>Power (+ = used)</span><b id="kw">—</b></div>
+<div class="c"><span>Speed</span><b id="spd">—</b></div>
+<div class="c"><span>Odometer</span><b id="odo">—</b></div>
+<div class="c"><span>Outside / 12V</span><b id="tmp">—</b></div>
+</div>
+
+<h2>Drive totals</h2>
+<div class="grid">
+<div class="c"><span>Used (kWh)</span><b id="u">0.000</b></div>
+<div class="c"><span>Regen (kWh)</span><b id="r">0.000</b></div>
+<div class="c"><span>Net (kWh)</span><b id="net">0.000</b></div>
+<div class="c"><span>Miles</span><b id="mi">0.00</b></div>
+<div class="c" style="grid-column:span 2"><span>Efficiency, miles ÷ used kWh</span><b id="eff">—</b></div>
+</div>
+<div class="row">
+<label>Amps per bit <input id="sc" type="number" step="0.01" value="0.1"></label>
+<label><input id="fl" type="checkbox"> Flip sign</label>
+</div>
+<p>Check the sign: pressing the accelerator should show positive power, and lifting off should go negative. Flip it if reversed.</p>
+<div class="row"><button id="go" disabled>Start polling</button><button id="rs">Reset totals</button></div>
+
+<h2>Raw log</h2>
+<textarea id="log" readonly placeholder="Dongle replies appear here."></textarea>
+<div class="row"><button id="cp">Copy log</button></div>
+
+<script>
+const $=i=>document.getElementById(i),set=(i,t)=>{$(i).textContent=t};
+const U=s=>'0000'+s+'-0000-1000-8000-00805f9b34fb';
+const OPT=[U('fff0'),U('ffe0'),U('18f0'),U('ae00'),U('fee0'),'e7810a71-73ae-499d-8c15-faa9aef0c3f2','49535343-fe7d-4ae5-8fa9-9fafd205e455'];
+const dec=new TextDecoder(),enc=new TextEncoder();
+let dev,wch,nch,buf='',waiter=null,logL=[],poll=false,last=null;
+let T={used:0,regen:0,odo0:null,odo:null};
+function log(t){logL.push((performance.now()/1000).toFixed(1).padStart(7)+' '+t);if(logL.length>1500)logL.shift();const a=$('log');a.value=logL.join('\n');a.scrollTop=a.scrollHeight}
+function status(t,bad){const e=$('st');e.textContent=t;e.className='st'+(bad?' bad':'')}
+function onData(ev){buf+=dec.decode(ev.target.value);if(buf.indexOf('>')>=0&&waiter){const r=buf.split('>')[0],w=waiter;buf='';waiter=null;w(r)}}
+async function send(cmd,ms){
+ if(!wch)throw new Error('Not connected.');
+ buf='';
+ const p=new Promise((res,rej)=>{waiter=res;setTimeout(()=>{if(waiter===res){waiter=null;rej(new Error('Timeout on '+cmd))}},ms||3000)});
+ const d=enc.encode(cmd+'\r');
+ for(let i=0;i<d.length;i+=20){const c=d.slice(i,i+20);if(wch.properties.writeWithoutResponse)await wch.writeValueWithoutResponse(c);else await wch.writeValue(c)}
+ const r=await p,t=r.replace(/\r/g,'\n').split('\n').map(x=>x.trim()).filter(Boolean);
+ log('> '+cmd);log('  '+t.join(' | '));
+ return t}
+function bytes(lines,pre){
+ const ls=lines.filter(l=>!/^(SEARCHING|BUS INIT)/i.test(l));
+ if(!ls.length||ls.some(l=>/NO DATA|ERROR|UNABLE|STOPPED|\?/i.test(l)))return null;
+ const hex=((ls.length>1&&/^[0-9A-F]{3}$/i.test(ls[0]))?ls.slice(1).map(l=>l.replace(/^\d+:/,'')).join(''):ls.join('')).replace(/[^0-9A-F]/gi,'').toUpperCase();
+ const i=hex.indexOf(pre);if(i<0)return null;
+ const h=hex.slice(i+pre.length),o=[];for(let k=0;k+1<h.length;k+=2)o.push(parseInt(h.substr(k,2),16));return o}
+async function rd(cmd,pre){try{return bytes(await send(cmd),pre)}catch(e){log('! '+e.message);return null}}
+function tot(){const mi=T.odo!=null&&T.odo0!=null?(T.odo-T.odo0)/1.609344:0;
+ set('u',T.used.toFixed(3));set('r',T.regen.toFixed(3));set('net',(T.used-T.regen).toFixed(3));set('mi',mi.toFixed(2));
+ set('eff',T.used>0.05&&mi>0?(mi/T.used).toFixed(2)+' mi/kWh':'—')}
+async function loop(){
+ let n=0,tmp={};
+ while(poll){
+  const p=await rd('019A','419A');
+  if(p&&p.length>=6){
+   const now=performance.now(),V=((p[2]<<8)|p[3])/64;let raw=(p[4]<<8)|p[5];if(raw>=32768)raw-=65536;
+   const A=raw*(parseFloat($('sc').value)||0.1)*($('fl').checked?-1:1),kW=V*A/1000;
+   if(last!==null){const h=(now-last)/3.6e6;if(h<0.01){if(kW>0)T.used+=kW*h;else T.regen+=-kW*h}}
+   last=now;set('v',V.toFixed(1)+' V');set('a',A.toFixed(1)+' A (raw '+raw+')');set('kw',kW.toFixed(2)+' kW')}
+  const s=await rd('010D','410D');if(s&&s.length)set('spd',Math.round(s[0]*0.621371)+' mph');
+  if(n%10===0){const o=await rd('01A6','41A6');if(o&&o.length>=4){const km=(o[0]*16777216+(o[1]<<16)+(o[2]<<8)+o[3])/10;T.odo=km;if(T.odo0===null)T.odo0=km;set('odo',(km/1.609344).toFixed(1)+' mi')}}
+  if(n%30===1){const t=await rd('0146','4146');if(t&&t.length)tmp.t=t[0]-40;const b=await rd('0142','4142');if(b&&b.length>=2)tmp.b=((b[0]<<8)|b[1])/1000;
+   set('tmp',(tmp.t!=null?(tmp.t*9/5+32).toFixed(0)+' °F':'—')+' / '+(tmp.b!=null?tmp.b.toFixed(2)+' V':'—'))}
+  tot();n++}}
+$('conn').onclick=async()=>{
+ if(!navigator.bluetooth){status('Bluetooth isn’t available here. Open this page in Chrome on Android, over HTTPS.',1);return}
+ try{
+  status('Choose the dongle…');
+  dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:OPT});
+  dev.addEventListener('gattserverdisconnected',()=>{poll=false;wch=nch=null;$('go').disabled=true;$('go').textContent='Start polling';status('Disconnected.',1);log('disconnected')});
+  status('Connecting…');
+  const srv=await dev.gatt.connect(),ss=await srv.getPrimaryServices();
+  wch=nch=null;
+  for(const s of ss){log('service '+s.uuid);const cs=await s.getCharacteristics();
+   cs.forEach(c=>log('  char '+c.uuid+' '+['read','write','writeWithoutResponse','notify','indicate'].filter(k=>c.properties[k]).join(',')));
+   const cn=cs.find(c=>c.properties.notify||c.properties.indicate),cw=cs.find(c=>c.properties.write||c.properties.writeWithoutResponse),cb=cs.find(c=>(c.properties.notify||c.properties.indicate)&&(c.properties.write||c.properties.writeWithoutResponse));
+   if(cn&&cw&&!nch){nch=cb||cn;wch=cb||cw}}
+  if(!nch){status('No serial characteristic found. Copy the log below and send it to Claude.',1);return}
+  await nch.startNotifications();nch.addEventListener('characteristicvaluechanged',onData);
+  status('Setting up the dongle…');
+  for(const c of ['ATZ','ATE0','ATL0','ATS0','ATH0','ATSP6','ATST96','ATAT1'])await send(c,c==='ATZ'?4000:2000);
+  for(const c of ['ATI','AT@1','ATRV','ATDPN'])await send(c);
+  $('go').disabled=false;status('Connected. Ready to poll.')
+ }catch(e){status('Error: '+(e.message||e),1);log('! '+(e.message||e))}};
+$('go').onclick=()=>{if(poll){poll=false;$('go').textContent='Start polling';status('Stopped.');return}
+ poll=true;last=null;$('go').textContent='Stop polling';status('Polling…');loop()};
+$('rs').onclick=()=>{T.used=0;T.regen=0;T.odo0=T.odo;last=null;tot()};
+$('cp').onclick=async()=>{const a=$('log');a.focus();a.select();try{await navigator.clipboard.writeText(a.value);status('Log copied.')}catch(e){status('Select the log text and copy it.')}};
+</script></body></html>
